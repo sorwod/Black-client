@@ -15,6 +15,7 @@
   h2{font-size:15px;margin:0 0 10px}
   .botao{display:block;text-align:center;background:#fff;color:#111;border-radius:10px;padding:14px;font-weight:700;cursor:pointer;text-decoration:none}
   input{display:none}
+  .botao.fechado{background:#2a2a32;color:#85858f;cursor:default}
   #estado{text-align:center;color:#b4b4bd;min-height:24px;margin:12px 0 0;overflow-wrap:anywhere}
   #baixar{display:none;margin-top:12px;background:#22c55e}
   small{color:#6b6b75;display:block;text-align:center}
@@ -27,7 +28,7 @@
   <p class="v">Minecraft Java 1.8.8 · versão 2</p>
   <section>
     <h2>Montar o client</h2>
-    <label class="botao">Escolher o 1.8.8.jar<input id="arquivo" type="file"></label>
+    <label class="botao" id="escolher">Escolher o 1.8.8.jar<input id="arquivo" type="file"></label>
     <p id="estado">Pegue em .minecraft/versions/1.8.8</p>
     <a id="baixar" class="botao">Baixar BlackClient-.zip</a>
   </section>
@@ -134,6 +135,38 @@
       await novo('BlackClient-/BlackClient-.json', new TextEncoder().encode(D.json))
     ]);
   }
+
+  /* a versao abre no dia e hora abaixo (horario de Brasilia) */
+  var LIBERA = Date.parse('2026-12-29T08:30:00-03:00');
+  var botao = document.getElementById('escolher'), entrada = document.getElementById('arquivo');
+  var diferenca = 0, fechado = false, relogio = null;
+  function dois(n) { return (n < 10 ? '0' : '') + n; }
+  function conferir() {
+    var falta = Math.ceil((LIBERA - (Date.now() + diferenca)) / 1000);
+    if (falta > 0) {
+      fechado = true;
+      entrada.disabled = true;
+      botao.classList.add('fechado');
+      estado.textContent = 'A versão nova libera às 8:30. Faltam ' + dois(Math.floor(falta / 3600)) + ':' + dois(Math.floor(falta / 60) % 60) + ':' + dois(falta % 60);
+    } else {
+      if (fechado) estado.textContent = 'Liberado! Pegue o arquivo em .minecraft/versions/1.8.8';
+      fechado = false;
+      entrada.disabled = false;
+      botao.classList.remove('fechado');
+      clearInterval(relogio);
+    }
+  }
+  relogio = setInterval(conferir, 1000);
+  conferir();
+  /* usa a hora do servidor, para o relogio do celular nao mudar nada */
+  if (location.protocol === 'https:') fetch(location.href, {method: 'HEAD', cache: 'no-store'}).then(function (r) {
+    var hora = Date.parse(r.headers.get('date'));
+    if (!hora) return;
+    diferenca = hora - Date.now();
+    clearInterval(relogio);
+    relogio = setInterval(conferir, 1000);
+    conferir();
+  }).catch(function () {});
 
   document.getElementById('arquivo').addEventListener('change', async function (ev) {
     var f = ev.target.files[0];
