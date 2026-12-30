@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Painel Black Client</title>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;background:#0c0c0f;color:#f4f4f5;font:16px system-ui,sans-serif;padding:16px}
+  main{max-width:440px;margin:0 auto}
+  h1{font-size:22px;margin:8px 0 16px}
+  .card{background:#141418;border-radius:14px;padding:14px;margin-bottom:14px}
+  input,button{font:inherit;border-radius:10px;border:0;padding:12px;width:100%}
+  input{background:#1e1e25;color:#fff;margin-bottom:10px}
+  button{background:#fff;color:#111;font-weight:600;cursor:pointer}
+  button.dim{background:#26262e;color:#f4f4f5;font-weight:400;width:auto;padding:8px 12px;font-size:14px}
+  .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px}
+  .senha{font:18px ui-monospace,monospace;word-break:break-all;flex:1}
+  #msg{min-height:22px;color:#facc15;font-size:14px;margin-bottom:8px}
+  [hidden]{display:none}
+</style>
+</head>
+<body>
+<main>
+  <h1>Painel Black Client</h1>
+  <div id="msg" role="status"></div>
+  <form id="login" class="card">
+    <input id="email" type="email" placeholder="Seu e-mail do painel" autocomplete="username" required>
+    <input id="pass" type="password" placeholder="Senha do painel" autocomplete="current-password" required>
+    <button>Entrar</button>
+  </form>
+  <div id="panel" hidden>
+    <form id="novo" class="card">
+      <input id="nick" placeholder="Nick de quem comprou" maxlength="16" autocapitalize="off" autocorrect="off" spellcheck="false">
+      <button>Criar senha</button>
+    </form>
+    <div id="feito" class="card" hidden></div>
+    <h1>Quem tem acesso</h1>
+    <div id="lista"></div>
+  </div>
+</main>
+<script>
+const KEY = 'AIzaSyDrhn-37mkyWiXfcmnA9iCrnuiLBVa8hsg';
+const DB = 'https://blackclient-583df-default-rtdb.firebaseio.com';
+const $ = id => document.getElementById(id);
+let token = '';
+const say = t => { $('msg').textContent = t; };
+
+async function db(path, method, body) {
+  const r = await fetch(DB + '/' + path + '.json?auth=' + encodeURIComponent(token),
+    { method: method || 'GET', body: body === undefined ? undefined : JSON.stringify(body) });
+  if (r.status === 401 || r.status === 403) throw new Error('O banco recusou. Confira as Regras ou entre de novo.');
+  if (!r.ok) throw new Error('Erro ' + r.status);
+  return r.json();
+}
+
+function novaSenha() {
+  const pick = (chars, n) => Array.from(crypto.getRandomValues(new Uint32Array(n)), v => chars[v % chars.length]).join('');
+  return pick('abcdefghjkmnpqrstuvwxyz', 8) + pick('23456789', 4);
+}
+
+function botao(texto, acao) {
+  const b = document.createElement('button');
+  b.type = 'button'; b.className = 'dim'; b.textContent = texto; b.onclick = () => acao(b);
+  return b;
+}
+
+function cartao(box, nick, senha) {
+  const nome = document.createElement('strong'); nome.textContent = nick;
+  const row = document.createElement('div'); row.className = 'row';
+  const code = document.createElement('span'); code.className = 'senha'; code.textContent = senha;
+  row.append(code, botao('Copiar', async b => {
+    try { await navigator.clipboard.writeText(senha); b.textContent = 'Copiado'; }
+    catch (e) { say('Não deu para copiar. Segure o dedo na senha.'); }
+  }));
+  box.append(nome, row);
+  return row;
+}
+
+async function listar() {
+  const all = await db('pago') || {};
+  $('lista').textContent = '';
+  const nicks = Object.keys(all).sort();
+  if (!nicks.length) $('lista').textContent = 'Ninguém ainda.';
+  for (const nick of nicks) {
+    const box = document.createElement('div'); box.className = 'card';
+    for (const senha of Object.keys(all[nick] || {})) cartao(box, nick, senha);
+    let certeza = false;
+    box.append(botao('Tirar acesso', async b => {
+      if (!certeza) { certeza = true; b.textContent = 'Toque de novo para tirar'; return; }
+      try {
+        const n = encodeURIComponent(nick);
+        await db('conta/' + n, 'DELETE');
+        await db('pago/' + n, 'DELETE');
+        say('Acesso de ' + nick + ' removido.');
+        $('feito').hidden = true;
+        await listar();
+      } catch (e) { say(e.message); }
+    }));
+    $('lista').append(box);
+  }
+}
+
+$('login').onsubmit = async ev => {
+  ev.preventDefault(); say('Entrando...');
+  try {
+    const r = await fetch('https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=' + KEY, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: $('email').value.trim(), password: $('pass').value, returnSecureToken: true }) });
+    const j = await r.json();
+    if (!r.ok) {
+      const why = (j.error && j.error.message) || '';
+      throw new Error(/PASSWORD|EMAIL|CREDENTIAL/.test(why) ? 'E-mail ou senha errados.' : 'Não entrou: ' + why);
+    }
+    token = j.idToken;
+    await listar();
+    $('login').hidden = true; $('panel').hidden = false; $('pass').value = ''; say('');
+  } catch (e) { say(e.message); }
+};
+
+$('novo').onsubmit = async ev => {
+  ev.preventDefault();
+  const nick = $('nick').value.trim();
+  if (!/^[A-Za-z0-9_]{1,16}$/.test(nick)) return say('Escreva o nick igual ao do jogo, sem espaço.');
+  try {
+    say('Criando...');
+    const antes = await db('pago/' + nick);
+    if (antes) return say(nick + ' já tem senha. Veja na lista abaixo.');
+    const senha = novaSenha();
+    await db('pago/' + nick, 'PUT', { [senha]: true });
+    $('feito').textContent = ''; $('feito').hidden = false;
+    cartao($('feito'), nick, senha);
+    $('nick').value = ''; say('Pronto. Copie e mande só para essa pessoa.');
+    await listar();
+  } catch (e) { say(e.message); }
+};
+</script>
+</body>
+</html>
