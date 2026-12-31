@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Black Client - Vídeo para TikTok</title>
+<style>
+  body{margin:0;background:#0b0714;color:#fff;font:16px system-ui,sans-serif}
+  main{max-width:440px;margin:auto;padding:20px 16px 60px}
+  h1{font-size:24px;margin:0 0 4px}p{color:#b9aed6;margin:4px 0 14px}
+  .card{background:#171029;border:1px solid #3a2466;border-radius:14px;padding:14px;margin:12px 0}
+  label{display:block;margin:10px 0 4px;font-weight:600}
+  input[type=text],select{width:100%;box-sizing:border-box;padding:11px;border-radius:10px;border:1px solid #4a3080;background:#0b0714;color:#fff;font-size:16px}
+  input[type=file]{width:100%;color:#b9aed6}
+  .check{display:flex;gap:10px;align-items:center;font-weight:600;margin-top:14px}
+  .check input{width:22px;height:22px;accent-color:#a23cff}
+  button,a.button{display:block;width:100%;box-sizing:border-box;text-align:center;text-decoration:none;border:0;border-radius:12px;padding:15px;margin-top:10px;font-size:17px;font-weight:700;color:#fff;background:#8b2cf0}
+  button:disabled{opacity:.45}
+  canvas{display:block;margin:12px auto;max-width:100%;max-height:60vh;background:#000;border-radius:12px}
+  #status{color:#4ade80;font-weight:600;min-height:1.4em;text-align:center}
+  a{color:#c98bff}
+  [hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+  <h1>Vídeo para TikTok</h1>
+  <p>Transforma a gravação do Black Client em um vídeo em pé, com título e a sua voz. Tudo acontece no seu aparelho: o vídeo não é enviado para lugar nenhum.</p>
+
+  <div class="card">
+    <label for="file">1. Escolha o vídeo (.avi)</label>
+    <p>Ele fica na pasta <b>.minecraft/blackvideos</b>.</p>
+    <input type="file" id="file">
+  </div>
+
+  <div class="card">
+    <label for="format">2. Formato</label>
+    <select id="format">
+      <option value="full">Em pé, tela cheia (mostra o meio)</option>
+      <option value="blur">Em pé, com fundo desfocado</option>
+      <option value="wide">Deitado</option>
+    </select>
+    <label for="title">Título (opcional)</label>
+    <input type="text" id="title" maxlength="40" placeholder="Ex.: clutch no BedWars">
+    <label class="check"><input type="checkbox" id="voice"> Gravar minha voz junto</label>
+  </div>
+
+  <canvas id="view" width="720" height="1280"></canvas>
+  <button id="make" disabled>3. Criar vídeo</button>
+  <div id="status" role="status"></div>
+  <button id="share" hidden>Compartilhar no TikTok</button>
+  <a id="save" class="button" hidden>Baixar vídeo</a>
+  <p style="margin-top:20px"><a href="./">Voltar para o site do client</a></p>
+</main>
+<script>
+(function(){
+  "use strict";
+  var $ = function(id){ return document.getElementById(id); };
+  var view = $("view"), ctx = view.getContext("2d");
+  var small = document.createElement("canvas"); small.width = 36; small.height = 64;
+  var video = null, last = null, busy = false, result = null, url = null;
+
+  function say(text, bad){ $("status").style.color = bad ? "#ff7777" : "#4ade80"; $("status").textContent = text; }
+
+  function read(file, from, size){ return file.slice(from, from + size).arrayBuffer(); }
+
+  // le o AVI do client: um JPEG por quadro, com indice no fim
+  async function open(file){
+    var head = new DataView(await read(file, 0, 224));
+    if (head.byteLength < 224 || head.getUint32(0) !== 0x52494646 || head.getUint32(8) !== 0x41564920) throw new Error("tipo");
+    var v = {file: file, fps: Math.max(1, Math.round(1e6 / head.getUint32(32, true))),
+             w: head.getUint32(64, true), h: head.getUint32(68, true), list: []};
+    var movi = head.getUint32(216, true), idx = 220 + movi;
+    if (movi > 4 && idx + 8 <= file.size) {
+      var n = new DataView(await read(file, idx, 8)).getUint32(4, true) / 16;
+      var table = new DataView(await read(file, idx + 8, n * 16));
+      for (var i = 0; i < n; i++) v.list.push([table.getUint32(i * 16 + 8, true), table.getUint32(i * 16 + 12, true)]);
+    } else { // o jogo fechou no meio da gravacao
+      var p = 224;
+      while (p + 8 <= file.size) {
+        var size = new DataView(await read(file, p, 8)).getUint32(4, true);
+        if (!size || p + 8 + size > file.size) break;
+        v.list.push([p - 220, size]);
+        p += 8 + size + (size & 1);
+      }
+    }
+    if (!v.list.length) throw new Error("vazio");
+    return v;
+  }
+
+  function frame(i){
+    var e = video.list[i];
+    return createImageBitmap(new Blob([video.file.slice(220 + e[0] + 8, 220 + e[0] + 8 + e[1])], {type: "image/jpeg"}));
+  }
+
+  function cover(g, img, W, H){
+    var k = Math.max(W / img.width, H / img.height);
+    g.drawImage(img, (W - img.width * k) / 2, (H - img.height * k) / 2, img.width * k, img.height * k);
+  }
+
+  function draw(img){
+    last = img;
+    var mode = $("format").value;
+    var W = mode === "wide" ? 1280 : 720, H = mode === "wide" ? 720 : 1280;
+    if (view.width !== W || view.height !== H) { view.width = W; view.height = H; }
+    ctx.fillStyle = "#000"; ctx.fillRect(0, 0, W, H);
+    ctx.imageSmoothingQuality = "high";
+    if (!img) return;
+    if (mode === "full") cover(ctx, img, W, H);
+    else {
+      if (mode === "blur") {
+        cover(small.getContext("2d"), img, small.width, small.height);
+        ctx.drawImage(small, 0, 0, W, H);
+        ctx.fillStyle = "rgba(0,0,0,.45)"; ctx.fillRect(0, 0, W, H);
+      }
+      // o video quase inteiro, um pouco cortado dos lados para ficar maior
+      var box = mode === "blur" ? Math.min(img.height * (W / img.width) * 1.6, H * .6) : H;
+      var k = mode === "blur" ? box / img.height : Math.min(W / img.width, H / img.height);
+      ctx.drawImage(img, (W - img.width * k) / 2, (H - img.height * k) / 2, img.width * k, img.height * k);
+    }
+    var title = $("title").value.trim();
+    if (title) {
+      var size = 58;
+      do { ctx.font = "900 " + size + "px system-ui,sans-serif"; size -= 2; } while (ctx.measureText(title).width > W - 60 && size > 24);
+      ctx.textAlign = "center"; ctx.lineJoin = "round"; ctx.lineWidth = 12;
+      ctx.strokeStyle = "#1a0833"; ctx.fillStyle = "#fff";
+      var y = mode === "wide" ? 80 : 170;
+      ctx.strokeText(title, W / 2, y); ctx.fillText(title, W / 2, y);
+    }
+  }
+
+  function redraw(){ if (!busy) draw(last); }
+  $("format").onchange = redraw;
+  $("title").oninput = redraw;
+
+  $("file").onchange = async function(){
+    var file = this.files[0];
+    $("make").disabled = true; $("share").hidden = true; $("save").hidden = true;
+    if (!file) return;
+    try {
+      video = await open(file);
+      draw(await frame(Math.min(video.list.length - 1, video.fps)));
+      $("make").disabled = false;
+      say("Vídeo de " + Math.round(video.list.length / video.fps) + " segundos pronto");
+    } catch (e) {
+      video = null;
+      say("Esse arquivo não é uma gravação do Black Client", true);
+    }
+  };
+
+  function pick(){
+    var types = ["video/mp4;codecs=avc1.42E01F,mp4a.40.2", "video/mp4;codecs=avc1,mp4a", "video/mp4", "video/webm;codecs=vp9,opus", "video/webm"];
+    return types.find(function(t){ return MediaRecorder.isTypeSupported(t); }) || "";
+  }
+
+  $("make").onclick = async function(){
+    if (!video || busy) return;
+    if (!window.MediaRecorder || !view.captureStream) return say("Abra esta página no Google Chrome atualizado", true);
+    busy = true; $("make").disabled = true; $("file").disabled = true; $("share").hidden = true; $("save").hidden = true;
+    var mic = null, recorder = null;
+    try {
+      if ($("voice").checked) {
+        try { mic = await navigator.mediaDevices.getUserMedia({audio: {echoCancellation: true, noiseSuppression: true}}); }
+        catch (e) { throw new Error("Permita o microfone ou desmarque \"Gravar minha voz\""); }
+        for (var s = 3; s > 0; s--) { say("Comece a falar em " + s + "..."); await new Promise(function(r){ setTimeout(r, 1000); }); }
+      }
+      draw(await frame(0));
+      var stream = view.captureStream(30);
+      if (mic) mic.getAudioTracks().forEach(function(t){ stream.addTrack(t); });
+      var type = pick(), parts = [];
+      recorder = new MediaRecorder(stream, {mimeType: type, videoBitsPerSecond: 8000000});
+      recorder.ondataavailable = function(e){ if (e.data.size) parts.push(e.data); };
+      var done = new Promise(function(r){ recorder.onstop = r; });
+      recorder.start(1000);
+      var start = performance.now(), total = video.list.length, shown = -1;
+      while (true) {
+        var i = Math.floor((performance.now() - start) * video.fps / 1000);
+        if (i >= total) break;
+        if (i !== shown) {
+          var img = await frame(i), old = last;
+          draw(img); shown = i;
+          if (old && old !== img) old.close();
+        } else draw(last);
+        say("Criando... " + Math.round(i * 100 / total) + "%  (deixe a tela ligada)");
+        await new Promise(function(r){ setTimeout(r, 1000 / 40); });
+      }
+      recorder.stop();
+      await done;
+      var mp4 = type.indexOf("mp4") >= 0;
+      var blob = new Blob(parts, {type: mp4 ? "video/mp4" : "video/webm"});
+      if (url) URL.revokeObjectURL(url);
+      url = URL.createObjectURL(blob);
+      result = new File([blob], "blackclient-" + Date.now() + (mp4 ? ".mp4" : ".webm"), {type: blob.type});
+      $("save").href = url; $("save").download = result.name; $("save").hidden = false;
+      $("share").hidden = !(navigator.canShare && navigator.canShare({files: [result]}));
+      say(mp4 ? "Pronto!" : "Pronto, mas seu navegador só fez .webm. Atualize o Chrome para sair em MP4.", !mp4);
+    } catch (e) {
+      say(e.message || "Não deu certo, tente de novo", true);
+      if (recorder && recorder.state !== "inactive") recorder.stop();
+    } finally {
+      if (mic) mic.getTracks().forEach(function(t){ t.stop(); });
+      busy = false; $("make").disabled = false; $("file").disabled = false;
+    }
+  };
+
+  $("share").onclick = function(){
+    navigator.share({files: [result]}).catch(function(){});
+  };
+})();
+</script>
+</body>
+</html>
